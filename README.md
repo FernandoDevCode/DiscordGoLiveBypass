@@ -6,10 +6,10 @@
 
 **Passa o Go Live do Discord por uma VPN fora do Brasil e deixa a voz e as mensagens na sua conexão.**
 
-[![Versão](https://img.shields.io/github/v/release/thomassolcia/DiscordGoLiveBypass?style=flat-square&label=vers%C3%A3o&color=5865F2)](../../releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/thomassolcia/DiscordGoLiveBypass/total?style=flat-square&label=downloads&color=5865F2)](../../releases)
-[![Build](https://img.shields.io/github/actions/workflow/status/thomassolcia/DiscordGoLiveBypass/ci.yml?style=flat-square&label=build)](../../actions)
-[![Licença](https://img.shields.io/github/license/thomassolcia/DiscordGoLiveBypass?style=flat-square&label=licen%C3%A7a)](LICENSE)
+[![Versão](https://img.shields.io/github/v/release/FernandoDevCode/DiscordGoLiveBypass?style=flat-square&label=vers%C3%A3o&color=5865F2)](../../releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/FernandoDevCode/DiscordGoLiveBypass/total?style=flat-square&label=downloads&color=5865F2)](../../releases)
+[![Build](https://img.shields.io/github/actions/workflow/status/FernandoDevCode/DiscordGoLiveBypass/ci.yml?style=flat-square&label=build)](../../actions)
+[![Licença](https://img.shields.io/github/license/FernandoDevCode/DiscordGoLiveBypass?style=flat-square&label=licen%C3%A7a)](LICENSE)
 ![Windows](https://img.shields.io/badge/plataforma-Windows%2010%20e%2011-0078D4?style=flat-square)
 
 [**Baixar**](../../releases/latest) · [Como usar](#como-usar) · [FAQ](#faq) · [Compilar](#compilar-do-código-fonte)
@@ -101,7 +101,7 @@ Se não bater com a linha correspondente do `SHA256SUMS.txt`, apague o arquivo. 
 
 Dentro do executável vai o driver WireGuardNT, o mesmo que o cliente oficial do WireGuard para Windows usa, sem nenhuma modificação. Ele é baixado no build do site oficial e só entra se o hash bater com o que o próprio cliente oficial fixa, e vem assinado pela WireGuard LLC.
 
-Ao abrir, a janela consulta a API pública do GitHub só para saber se existe uma versão mais nova, e mostra um aviso quando existe. Ela nunca baixa nem troca nada sozinha. Nada é enviado nessa consulta, nem identificador nem informação da máquina.
+Ao abrir, a janela consulta a API pública do GitHub deste fork só para saber se existe uma versão mais nova, e mostra um aviso quando existe. Ela nunca baixa nem troca nada sozinha. Nada é enviado nessa consulta, nem identificador nem informação da máquina.
 
 ## FAQ
 
@@ -237,7 +237,7 @@ O aviso do Windows foi respondido com Não ou fechado. Clique em Ativar de novo 
 <summary><strong>Apareceu "não consegui criar o adaptador de rede do túnel"</strong></summary>
 <br>
 
-O Windows recusou o driver ou o adaptador. Antivírus com proteção de rede costuma ser o motivo: adicione o `DiscordGoLiveBypass.exe` de Arquivos de Programas às exceções. Outro app de VPN ligado ao mesmo tempo também pode atrapalhar; desligue-o e tente de novo.
+O Windows recusou o driver ou o adaptador. Outro app de VPN ligado ao mesmo tempo pode atrapalhar; desconecte-o e tente de novo. Se houver alerta do antivírus, não crie exceção automaticamente: confira o hash, a procedência e a detecção.
 </details>
 
 <details>

@@ -1,10 +1,13 @@
 name: release
 
-# Compila aqui, com log público, para o .exe da Release ficar ligado ao commit que o gerou.
+# Publishes the exact tested commit. The one-time main path also allows v2.2.2
+# to be created by the workflow without an external token capable of pushing tags.
 on:
   push:
-    tags:
-      - "v*"
+    branches: [main]
+    paths:
+      - '.github/notas-de-versao/v2.2.2.md'
+    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
@@ -12,91 +15,127 @@ permissions:
   id-token: write
   attestations: write
 
-# Republicar a mesma tag cancela a execução anterior, mesmo no meio da publicação, porque a
-# nova apaga e refaz a release do zero.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   windows:
     runs-on: windows-latest
-    # Leva de 1 a 2 minutos. Sem limite, um passo pendurado ficaria 6 horas cobrando em dobro.
-    timeout-minutes: 6
-
+    timeout-minutes: 18
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
 
-      # Compilacao fora de tag nao vira release, entao fica marcada como dev: assim o
-      # binario nao se compara com a ultima release e nao avisa de atualizacao a toa.
-      - name: Definir versao
+      - name: Definir versão
         shell: pwsh
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          $versao = "${{ github.ref_name }}"
-          if (-not $versao.StartsWith('v')) { $versao = 'dev' }
+          $versao = 'dev'
+          if ($env:REF_TYPE -eq 'tag') {
+            if ($env:REF_NAME -notmatch '^v\d+\.\d+\.\d+$') { throw 'Tag de release inválida.' }
+            $versao = $env:REF_NAME
+          } elseif ($env:REF_NAME -eq 'main' -and $env:EVENT_NAME -eq 'push') {
+            $versao = 'v2.2.2'
+          }
           "VERSAO=$versao" | Out-File -Encoding ascii -Append $env:GITHUB_ENV
 
-      # O mesmo script de quem compila em casa: baixa o WireGuardNT com hash fixo, grava a
-      # identificacao e o driver como recurso do PE e compila com ele embutido.
+      - name: Verificar integridade de módulos
+        run: go mod verify
+
+      - name: Conferir consistência de módulos
+        shell: pwsh
+        run: |
+          go mod tidy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --exit-code -- go.mod go.sum
+          if ($LASTEXITCODE -ne 0) { throw 'go.mod/go.sum precisam de go mod tidy.' }
+
+      - name: Analisar
+        run: go vet ./...
+
+      - name: Testar
+        run: go test ./...
+
+      - name: Verificar vulnerabilidades conhecidas
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+
       - name: Compilar
         shell: pwsh
         run: ./Compilar.ps1 -Versao $env:VERSAO
+
+      - name: Testar serviço instalado e atualização
+        shell: pwsh
+        run: ./.github/testar-servico.ps1 -Versao $env:VERSAO
 
       - name: Empacotar e gerar somas
         shell: pwsh
         run: |
           $versao = $env:VERSAO
           $zip = "DiscordGoLiveBypass-$versao-windows-amd64.zip"
-
           Compress-Archive -Force -DestinationPath $zip -Path DiscordGoLiveBypass.exe, Validar-rota.ps1, README.md, LICENSE, LICENCA-WireGuardNT.txt
-
           $linhas = foreach ($arquivo in @($zip, 'DiscordGoLiveBypass.exe')) {
             '{0}  {1}' -f (Get-FileHash $arquivo -Algorithm SHA256).Hash, $arquivo
           }
           $linhas | Out-File -Encoding ascii SHA256SUMS.txt
           Get-Content SHA256SUMS.txt
-
           "ZIP=$zip" | Out-File -Encoding ascii -Append $env:GITHUB_ENV
 
-      # Em repositório privado a atestação pode não estar disponível, e aí o passo cai sozinho.
-      - name: Atestar procedencia
-        continue-on-error: true
-        uses: actions/attest-build-provenance@v2
+      - name: Atestar procedência
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-path: DiscordGoLiveBypass.exe
 
-      - name: Publicar release
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $tag = "${{ github.ref_name }}"
-          $arquivos = @("$env:ZIP", "DiscordGoLiveBypass.exe", "SHA256SUMS.txt")
-
-          # Republicar a mesma tag refaz a release do zero, inclusive as notas: manter as
-          # antigas deixaria descrição de um build que não existe mais.
-          gh release view $tag *> $null
-          if ($LASTEXITCODE -eq 0) {
-            gh release delete $tag --yes
-          }
-          # Versão que muda o jeito de usar ganha nota escrita à mão, porque a lista automática
-          # de commits não diz a quem atualiza o que fazer diferente. Sem nota, fica a lista.
-          $notas = ".github/notas-de-versao/$tag.md"
-          if (Test-Path $notas) {
-            gh release create $tag $arquivos --title $tag --notes-file $notas
-          } else {
-            gh release create $tag $arquivos --title $tag --generate-notes
-          }
-
       - name: Guardar artefatos
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: DiscordGoLiveBypass-windows-amd64
           path: |
             DiscordGoLiveBypass.exe
             SHA256SUMS.txt
+            DiscordGoLiveBypass-*-windows-amd64.zip
+          if-no-files-found: error
+
+      - name: Publicar release
+        if: env.VERSAO != 'dev'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:VERSAO
+          $arquivos = @("$env:ZIP", "DiscordGoLiveBypass.exe", "SHA256SUMS.txt")
+
+          # Never replace an existing release or move an existing tag.
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) { throw "A release $tag já existe; não será sobrescrita." }
+          $existingTag = git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}"
+          if ($LASTEXITCODE -ne 0) { throw 'Não foi possível verificar a tag.' }
+          if ($existingTag) {
+            $resolved = ($existingTag | Select-Object -Last 1) -split '\s+'
+            if ($resolved[0] -ne $env:GITHUB_SHA) { throw 'A tag existente aponta para outro commit.' }
+          }
+
+          $notas = ".github/notas-de-versao/$tag.md"
+          if (Test-Path $notas) {
+            gh release create $tag $arquivos --draft --target $env:GITHUB_SHA --title $tag --notes-file $notas
+          } else {
+            gh release create $tag $arquivos --draft --target $env:GITHUB_SHA --title $tag --generate-notes
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Criação do rascunho ou envio dos arquivos falhou.' }
+          $draft = gh release view $tag --json isDraft,assets | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or -not $draft.isDraft) { throw 'Rascunho não confirmado.' }
+          foreach ($arquivo in $arquivos) {
+            if (-not ($draft.assets | Where-Object { $_.name -eq $arquivo -and $_.size -eq (Get-Item $arquivo).Length })) {
+              throw "Artefato não confirmado: $arquivo"
+            }
+          }
+          gh release edit $tag --draft=false --latest
+          if ($LASTEXITCODE -ne 0) { throw 'Publicação falhou; mantenha a release como rascunho para inspeção.' }

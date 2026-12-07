@@ -17,6 +17,9 @@ on:
 
 # Push novo no mesmo PR ou na main cancela a execução anterior, que só testaria um commit
 # que já ficou velho.
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -27,16 +30,17 @@ jobs:
   windows:
     runs-on: windows-latest
     # Leva de 1 a 3 minutos. Sem limite, um teste pendurado ficaria 6 horas cobrando em dobro.
-    timeout-minutes: 10
+    timeout-minutes: 15
     # Em push e workflow_dispatch não existe pull_request, e o null compara igual a false,
     # então esses rodam sempre.
     if: github.event.pull_request.draft == false
 
     steps:
       # O filtro abaixo compara com o commit anterior, que o clone raso padrão não traz.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 2
+          persist-credentials: false
 
       # O filtro de documentação fica aqui dentro, e não num paths-ignore do gatilho, porque
       # com o workflow pulado o check windows nunca aparece e o PR fica bloqueado. Assim o job
@@ -56,7 +60,7 @@ jobs:
           }
           ./.github/mudou-codigo.ps1 -Base $base
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         if: steps.mudou.outputs.codigo == 'true'
         with:
           go-version-file: go.mod
@@ -98,3 +102,8 @@ jobs:
         if: steps.mudou.outputs.codigo == 'true'
         shell: pwsh
         run: ./Compilar.ps1
+
+      - name: Testar serviço instalado e atualização
+        if: steps.mudou.outputs.codigo == 'true'
+        shell: pwsh
+        run: ./.github/testar-servico.ps1

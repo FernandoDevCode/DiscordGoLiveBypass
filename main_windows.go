@@ -7,7 +7,6 @@ import (
 	"flag"
 	"io"
 	"os"
-	"strings"
 
 	"golang.org/x/sys/windows"
 )
@@ -33,8 +32,11 @@ func main() {
 
 	switch {
 	case *captcha != "":
+		if !interactiveUnprivileged() {
+			os.Exit(1)
+		}
 		// Só abre a página de verificação do próprio Proton, nunca um endereço qualquer.
-		if !strings.HasPrefix(*captcha, protonAPI+"/core/v4/captcha?") {
+		if !validCaptchaURL(*captcha) {
 			os.Exit(writeCaptchaResult(*result, "", errors.New("endereço de verificação inesperado")))
 		}
 		token, err := runCaptchaWindow(*captcha, *challenge)
@@ -59,6 +61,10 @@ func main() {
 			os.Exit(1)
 		}
 	default:
+		if !interactiveUnprivileged() {
+			messageBox("DiscordGoLiveBypass", "Abra o programa normalmente, sem Executar como administrador.", windows.MB_ICONERROR)
+			os.Exit(1)
+		}
 		if err := runGUI(); err != nil {
 			messageBox("DiscordGoLiveBypass", "A janela não abriu: "+err.Error(), windows.MB_ICONERROR)
 			os.Exit(1)

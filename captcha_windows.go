@@ -6,7 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -80,6 +80,13 @@ var captchaWndProc = windows.NewCallback(func(wnd, message, wParam, lParam uintp
 	return result
 })
 
+// A origem deve ser HTTPS, sem credenciais embutidas, porta alternativa ou outro host.
+func validCaptchaURL(raw string) bool {
+	parsed, err := url.Parse(raw)
+	return err == nil && parsed.Scheme == "https" && parsed.Host == "vpn-api.proton.me" &&
+		parsed.User == nil && parsed.EscapedPath() == "/core/v4/captcha" && parsed.RawQuery != "" && parsed.Fragment == ""
+}
+
 // validCaptchaToken confere que a resposta é deste desafio: o Proton só aceita de volta
 // "<desafio>:<resposta>".
 func validCaptchaToken(token, challenge string) bool {
@@ -89,6 +96,13 @@ func validCaptchaToken(token, challenge string) bool {
 
 // runCaptchaWindow é o modo -captcha: mostra a página, espera a resposta e devolve o token.
 func runCaptchaWindow(pageURL, challenge string) (string, error) {
+	if !validCaptchaURL(pageURL) {
+		return "", errors.New("endereço de verificação inesperado")
+	}
+	return runCaptchaWindowWithSource(pageURL, challenge, validCaptchaURL)
+}
+
+func runCaptchaWindowWithSource(pageURL, challenge string, allowedSource func(string) bool) (string, error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
@@ -126,7 +140,15 @@ func runCaptchaWindow(pageURL, challenge string) (string, error) {
 	if dir, err := dataDir(); err == nil {
 		chromium.DataPath = filepath.Join(dir, "verificacao")
 	}
-	chromium.MessageCallback = func(message string, _ *edge.ICoreWebView2, _ *edge.ICoreWebView2WebMessageReceivedEventArgs) {
+	chromium.MessageCallback = func(message string, sender *edge.ICoreWebView2, args *edge.ICoreWebView2WebMessageReceivedEventArgs) {
+		source, err := args.GetSource()
+		if err != nil || !allowedSource(source) || len(message) > 64*1024 {
+			return
+		}
+		top, err := sender.GetSource()
+		if err != nil || !allowedSource(top) {
+			return
+		}
 		var data struct {
 			Type  string `json:"type"`
 			Token string `json:"token"`
@@ -139,6 +161,16 @@ func runCaptchaWindow(pageURL, challenge string) (string, error) {
 		default:
 		}
 		procPostMessageW.Call(c.wnd, wmClose, 0, 0)
+	}
+	chromium.NavigationCompletedCallback = func(sender *edge.ICoreWebView2, _ *edge.ICoreWebView2NavigationCompletedEventArgs) {
+		source, err := sender.GetSource()
+		if err != nil || (source != "about:blank" && !allowedSource(source)) {
+			select {
+			case c.result <- captchaResult{err: errors.New("a verificação saiu do endereço esperado")}:
+			default:
+			}
+			procPostMessageW.Call(c.wnd, wmClose, 0, 0)
+		}
 	}
 	if !chromium.Embed(wnd) {
 		return "", errors.New("o navegador embutido do Windows não abriu")
@@ -172,9 +204,13 @@ func solveCaptcha(ctx context.Context, captcha *ProtonCaptcha) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	result := filepath.Join(os.TempDir(), fmt.Sprintf("DiscordGoLiveBypass-verificacao-%d.json", os.Getpid()))
-	os.Remove(result)
-	defer os.Remove(result)
+	// Um diretório único por tentativa evita nomes previsíveis e colisões.
+	dir, err := os.MkdirTemp("", "DiscordGoLiveBypass-verificacao-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(dir)
+	result := filepath.Join(dir, "resposta.json")
 
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
@@ -210,7 +246,15 @@ func writeCaptchaResult(path, token string, err error) int {
 	}
 	raw, _ := json.Marshal(answer)
 	if path != "" {
-		os.WriteFile(path, raw, 0o600)
+		file, openErr := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if openErr != nil {
+			return 1
+		}
+		_, writeErr := file.Write(raw)
+		closeErr := file.Close()
+		if writeErr != nil || closeErr != nil {
+			return 1
+		}
 	}
 	if err != nil {
 		return 1

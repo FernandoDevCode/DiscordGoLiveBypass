@@ -1,0 +1,135 @@
+//go:build windows
+
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/windows"
+	"golang.zx2c4.com/wireguard/ipc/namedpipe"
+)
+
+func TestPipeRights(t *testing.T) {
+	if pipeClientAccess&windows.FILE_APPEND_DATA != 0 {
+		t.Fatal("cliente pode criar instâncias do pipe")
+	}
+	if pipeClientAccess&(windows.FILE_READ_DATA|windows.FILE_WRITE_DATA|windows.READ_CONTROL) !=
+		windows.FILE_READ_DATA|windows.FILE_WRITE_DATA|windows.READ_CONTROL {
+		t.Fatal("cliente não pode trocar mensagens ou examinar o dono")
+	}
+}
+
+func TestRejectFakePipe(t *testing.T) {
+	path := fmt.Sprintf("%s-teste-%d", pipePath, os.Getpid())
+	sid := currentUserSID()
+	if sid == "" {
+		t.Fatal("SID de teste indisponível")
+	}
+	sd, err := windows.SecurityDescriptorFromString("O:" + sid + "D:P(A;;GA;;;" + sid + ")")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := (&namedpipe.ListenConfig{SecurityDescriptor: sd}).Listen(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	accepted := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err == nil {
+			conn.Close()
+		}
+		accepted <- err
+	}()
+	if conn, err := openPipeClient(path, 2*time.Second); err == nil {
+		conn.Close()
+		t.Fatal("servidor não registrado aceito")
+	} else if !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		t.Fatalf("servidor falso rejeitado por erro inesperado: %v", err)
+	}
+	select {
+	case err := <-accepted:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("teste não chegou a se conectar ao fake pipe")
+	}
+}
+
+func TestProtectedEntryRejectsHardlink(t *testing.T) {
+	dir := t.TempDir()
+	file, link := filepath.Join(dir, "arquivo"), filepath.Join(dir, "link")
+	if err := os.WriteFile(file, []byte("sentinela"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(file, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkProtectedEntry(link, false, true); err == nil {
+		t.Fatal("hardlink aceito")
+	}
+}
+
+func TestProtectedEntryRejectsUntrustedOwner(t *testing.T) {
+	sd, err := windows.SecurityDescriptorFromString("O:WDD:(A;;FA;;;WD)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, _, err := sd.Owner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if trustedFileOwner(owner) {
+		t.Fatal("Everyone não é dono confiável")
+	}
+}
+
+// Só executado em VM hospedada pelo GitHub, depois de instalar o binário recém-compilado.
+// Exercita o canal verdadeiro com o serviço LocalSystem, escrita atômica, reinício lógico
+// das preferências e limpeza, sem conectar VPN ou consultar o Proton.
+func TestInstalledServiceIPC(t *testing.T) {
+	if os.Getenv("DGLB_TEST_SERVICE") != "1" || os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" {
+		t.Skip("teste de integração reservado ao runner descartável")
+	}
+	resp, err := callService(ipcRequest{Cmd: cmdStatus}, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resp.OK || resp.Status.Version != os.Getenv("DGLB_TEST_VERSION") || resp.Status.Enabled || resp.Status.HasConf {
+		t.Fatalf("estado inicial inesperado: %+v", resp)
+	}
+	for _, mode := range []string{modeFull, modeStream} {
+		resp, err := callService(ipcRequest{Cmd: cmdSetMode, Mode: mode}, 5*time.Second)
+		if err != nil || resp.Status.Mode != mode {
+			t.Fatalf("modo %s: %+v, %v", mode, resp, err)
+		}
+	}
+	if err := prepareProtectedDir(programDir(), true, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := protectDataDir(serviceDataDir()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCleanupInstalledService(t *testing.T) {
+	if os.Getenv("DGLB_TEST_SERVICE") != "1" || os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" {
+		t.Skip("teste de integração reservado ao runner descartável")
+	}
+	if err := uninstallService(0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(serviceDataDir()); !os.IsNotExist(err) {
+		t.Fatalf("dados não removidos: %v", err)
+	}
+	if _, err := os.Stat(programDir()); !os.IsNotExist(err) {
+		t.Fatalf("programa não removido: %v", err)
+	}
+}

@@ -471,8 +471,7 @@ func (n *tunnelNetwork) configureFamily(family winipcfg.AddressFamily) error {
 	if len(addresses) > 0 {
 		err := n.luid.SetIPAddressesForFamily(family, addresses)
 		if errors.Is(err, windows.ERROR_OBJECT_ALREADY_EXISTS) {
-			cleanupStaleAddresses(family, addresses)
-			err = n.luid.SetIPAddressesForFamily(family, addresses)
+			return fmt.Errorf("endereço já usado por outro adaptador; resolva o conflito de VPN sem alterar outros adaptadores automaticamente: %w", err)
 		}
 		if err != nil {
 			return fmt.Errorf("endereços: %w", err)
@@ -522,31 +521,4 @@ func (n *tunnelNetwork) configure() error {
 		log.Printf("IPv6 do adaptador ainda não configurado: %v", err)
 	}
 	return nil
-}
-
-// Endereço igual preso num adaptador desligado, como o de um app de VPN instalado e
-// desconectado, faz o Windows recusar o nosso. O cliente oficial faz a mesma limpeza.
-func cleanupStaleAddresses(family winipcfg.AddressFamily, addresses []netip.Prefix) {
-	wanted := map[netip.Addr]bool{}
-	for _, address := range addresses {
-		wanted[address.Addr()] = true
-	}
-
-	interfaces, err := winipcfg.GetAdaptersAddresses(family, winipcfg.GAAFlagDefault)
-	if err != nil {
-		return
-	}
-	for _, iface := range interfaces {
-		if iface.OperStatus == winipcfg.IfOperStatusUp {
-			continue
-		}
-		for address := iface.FirstUnicastAddress; address != nil; address = address.Next {
-			ip, _ := netip.AddrFromSlice(address.Address.IP())
-			if wanted[ip.Unmap()] {
-				prefix := netip.PrefixFrom(ip.Unmap(), int(address.OnLinkPrefixLength))
-				log.Printf("removendo %s preso no adaptador desligado %s", prefix, iface.FriendlyName())
-				iface.LUID.DeleteIPAddress(prefix)
-			}
-		}
-	}
 }

@@ -39,11 +39,33 @@ setTimeout(() => chrome.webview.postMessage({type: 'pm_captcha', token: 'outro-d
 setTimeout(() => chrome.webview.postMessage({type: 'pm_captcha', token: 'desafio-teste:resposta-ok'}), 700);
 </script>`)
 
-	token, err := runCaptchaWindow(page, "desafio-teste")
+	token, err := runCaptchaWindowWithSource(page, "desafio-teste", func(source string) bool { return source == page })
 	if err != nil {
 		t.Fatalf("runCaptchaWindow: %v", err)
 	}
 	if token != "desafio-teste:resposta-ok" {
 		t.Errorf("token = %q", token)
 	}
+}
+
+func TestValidCaptchaURL(t *testing.T) {
+ for raw, want := range map[string]bool{
+  "https://vpn-api.proton.me/core/v4/captcha?Token=x": true,
+  "http://vpn-api.proton.me/core/v4/captcha?Token=x": false,
+  "https://vpn-api.proton.me.evil.invalid/core/v4/captcha?Token=x": false,
+  "https://vpn-api.proton.me@evil.invalid/core/v4/captcha?Token=x": false,
+  "https://vpn-api.proton.me:443/core/v4/captcha?Token=x": false,
+  "https://vpn-api.proton.me/core/v4/captcha/other?Token=x": false,
+  "https://vpn-api.proton.me/core/v4/captcha?Token=x#fragment": false,
+  "https://vpn-api.proton.me/core/v4/captcha": false,
+ } {
+  if got := validCaptchaURL(raw); got != want { t.Errorf("%q = %v, queria %v", raw, got, want) }
+ }
+}
+
+func TestCaptchaResultNeverOverwrites(t *testing.T) {
+ path := t.TempDir() + "\\result.json"
+ if err := os.WriteFile(path, []byte("preservar"), 0600); err != nil { t.Fatal(err) }
+ if writeCaptchaResult(path, "x:y", nil) == 0 { t.Fatal("sobrescrita aceita") }
+ if raw, err := os.ReadFile(path); err != nil || string(raw) != "preservar" { t.Fatalf("arquivo alterado: %q, %v", raw, err) }
 }

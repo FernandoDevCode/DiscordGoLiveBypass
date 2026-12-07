@@ -30,28 +30,30 @@ const (
 	maxLogBytes     = 1024 * 1024
 )
 
-func knownFolder(id *windows.KNOWNFOLDERID, fallbackEnv string) string {
-	if path, err := windows.KnownFolderPath(id, 0); err == nil && path != "" {
-		return path
+// Não usar as variáveis de ambiente do chamador como fallback em operações elevadas.
+func knownFolderChild(id *windows.KNOWNFOLDERID, name string) string {
+	path, err := windows.KnownFolderPath(id, 0)
+	if err != nil || !filepath.IsAbs(path) {
+		return ""
 	}
-	return os.Getenv(fallbackEnv)
+	return filepath.Join(path, name)
 }
 
-// O serviço roda como sistema, então o executável dele mora onde só administrador escreve.
-// Rodar direto da pasta Downloads deixaria qualquer programa do usuário trocar o arquivo e
-// ganhar o sistema inteiro na próxima vez que o serviço subisse.
 func programDir() string {
-	return filepath.Join(knownFolder(windows.FOLDERID_ProgramFiles, "ProgramFiles"), "DiscordGoLiveBypass")
+	return knownFolderChild(windows.FOLDERID_ProgramFiles, "DiscordGoLiveBypass")
 }
-
-func installedExe() string { return filepath.Join(programDir(), "DiscordGoLiveBypass.exe") }
-
+func installedExe() string {
+	dir := programDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "DiscordGoLiveBypass.exe")
+}
 func serviceDataDir() string {
-	return filepath.Join(knownFolder(windows.FOLDERID_ProgramData, "ProgramData"), "DiscordGoLiveBypass")
+	return knownFolderChild(windows.FOLDERID_ProgramData, "DiscordGoLiveBypass")
 }
-
 func startMenuShortcut() string {
-	return filepath.Join(knownFolder(windows.FOLDERID_CommonPrograms, "ProgramData"), "DiscordGoLiveBypass.lnk")
+	return knownFolderChild(windows.FOLDERID_CommonPrograms, "DiscordGoLiveBypass.lnk")
 }
 
 type serviceSettings struct {
@@ -77,33 +79,21 @@ func saveSettings(dir string, settings serviceSettings) error {
 }
 
 func writeAtomic(path string, raw []byte) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return nil
-}
-
-// A pasta guarda a chave da VPN. Só o sistema e os administradores entram nela, sem herdar
-// nada do ProgramData, que por padrão deixa qualquer usuário ler.
-func protectDataDir(dir string) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	sd, err := windows.SecurityDescriptorFromString("D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+	file, err := os.CreateTemp(filepath.Dir(path), ".dglb-*.tmp")
 	if err != nil {
 		return err
 	}
-	dacl, _, err := sd.DACL()
-	if err != nil {
-		return err
+	tmp := file.Name()
+	defer os.Remove(tmp)
+	_, writeErr := file.Write(raw)
+	closeErr := file.Close()
+	if writeErr != nil {
+		return writeErr
 	}
-	return windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT,
-		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(tmp, path)
 }
 
 type tunnelService struct {
@@ -243,8 +233,22 @@ func (s *tunnelService) Execute(args []string, requests <-chan svc.ChangeRequest
 }
 
 func runService() error {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return err
+	}
+	if !user.User.Sid.IsWellKnown(windows.WinLocalSystemSid) {
+		return errors.New("o serviço precisa rodar como LocalSystem")
+	}
+	running, err := svc.IsWindowsService()
+	if err != nil {
+		return err
+	}
+	if !running {
+		return errors.New("o serviço deve ser iniciado pelo Windows")
+	}
 	dir := serviceDataDir()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := protectDataDir(dir); err != nil {
 		return err
 	}
 
@@ -280,11 +284,20 @@ func waitServiceState(service *mgr.Service, want svc.State, timeout time.Duratio
 	}
 }
 
-func stopService(service *mgr.Service) {
-	if status, err := service.Query(); err == nil && status.State != svc.Stopped {
-		service.Control(svc.Stop)
-		waitServiceState(service, svc.Stopped, 30*time.Second)
+func stopService(service *mgr.Service) error {
+	status, err := service.Query()
+	if err != nil {
+		return err
 	}
+	if status.State == svc.Stopped {
+		return nil
+	}
+	if status.State != svc.StopPending {
+		if _, err := service.Control(svc.Stop); err != nil && !errors.Is(err, windows.ERROR_SERVICE_NOT_ACTIVE) {
+			return err
+		}
+	}
+	return waitServiceState(service, svc.Stopped, 30*time.Second)
 }
 
 // Um executável em uso não pode ser sobrescrito, mas pode ser renomeado. A janela antiga
@@ -304,7 +317,7 @@ func replaceFile(src, dest string) error {
 			return err
 		}
 	}
-	if err := os.WriteFile(dest, raw, 0o755); err != nil {
+	if err := writeAtomic(dest, raw); err != nil {
 		os.Rename(old, dest)
 		return err
 	}
@@ -330,7 +343,26 @@ func createShortcut(link, target string) error {
 	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 	script := fmt.Sprintf("$s = (New-Object -ComObject WScript.Shell).CreateShortcut(%s); $s.TargetPath = %s; $s.WorkingDirectory = %s; $s.Description = 'Go Live de volta no Discord'; $s.Save()",
 		quote(link), quote(target), quote(filepath.Dir(target)))
-	out, err := hiddenCommand("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script).CombinedOutput()
+	systemDir, err := windows.GetSystemDirectory()
+	if err != nil {
+		return err
+	}
+	if link == "" || target == "" {
+		return errors.New("pasta do sistema indisponível")
+	}
+	if err := checkFolderParent(link); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(link); err == nil {
+		if err := checkProtectedEntry(link, false, true); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	cmd := hiddenCommand(filepath.Join(systemDir, "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script)
+	cmd.Dir = systemDir
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
 	}
@@ -355,22 +387,32 @@ func installService(ownerSID string) error {
 	}
 	defer manager.Disconnect()
 
+	if err := prepareProtectedDir(programDir(), true, true); err != nil {
+		return fmt.Errorf("pasta do programa insegura ou indisponível: %w", err)
+	}
+	dir := serviceDataDir()
+	if err := protectDataDir(dir); err != nil {
+		return fmt.Errorf("pasta de dados insegura ou indisponível: %w", err)
+	}
+	if ownerSID != "" {
+		sid, err := windows.StringToSid(ownerSID)
+		if err != nil || !sid.IsValid() {
+			return errors.New("usuário de instalação inválido")
+		}
+	}
 	existing, err := manager.OpenService(serviceName)
 	if err == nil {
-		stopService(existing)
-	}
-
-	if err := os.MkdirAll(programDir(), 0o755); err != nil {
-		return fmt.Errorf("não consegui criar %s: %v", programDir(), err)
+		defer existing.Close()
+		if err := stopService(existing); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+		return err
 	}
 	if err := replaceFile(exe, installedExe()); err != nil {
 		return fmt.Errorf("não consegui copiar o programa para %s: %v", programDir(), err)
 	}
 
-	dir := serviceDataDir()
-	if err := protectDataDir(dir); err != nil {
-		return fmt.Errorf("não consegui preparar %s: %v", dir, err)
-	}
 	settings := loadSettings(dir)
 	if ownerSID != "" {
 		settings.OwnerSID = ownerSID
@@ -392,11 +434,13 @@ func installService(ownerSID string) error {
 		if err != nil {
 			return fmt.Errorf("não consegui registrar o serviço: %v", err)
 		}
+		defer service.Close()
 	} else {
 		current, err := service.Config()
 		if err != nil {
 			return err
 		}
+		current.ServiceStartName = "LocalSystem"
 		current.BinaryPathName = fmt.Sprintf("%q -service", installedExe())
 		current.StartType = config.StartType
 		current.DisplayName = config.DisplayName
@@ -405,7 +449,6 @@ func installService(ownerSID string) error {
 			return fmt.Errorf("não consegui atualizar o serviço: %v", err)
 		}
 	}
-	defer service.Close()
 
 	// Se o serviço cair, o Windows sobe de novo: sem ele o Discord perde o túnel até a
 	// próxima vez que a pessoa abrir a janela.
@@ -428,11 +471,17 @@ func installService(ownerSID string) error {
 	return nil
 }
 
-// uninstallService desfaz tudo o que a instalação fez. Ele roda de uma cópia temporária,
-// porque o executável instalado não pode apagar a si mesmo, e espera a janela fechar.
+// uninstallService executa a partir do programa instalado e espera a janela fechar.
+// O executável que continuar em uso é removido apenas no próximo reinício.
 func uninstallService(waitPID int) error {
 	if !isElevated() {
 		return errors.New("a desinstalação precisa de permissão de administrador")
+	}
+	if err := prepareProtectedDir(programDir(), true, false); err != nil {
+		return err
+	}
+	if err := prepareProtectedDir(serviceDataDir(), false, false); err != nil {
+		return err
 	}
 	if waitPID > 0 {
 		waitProcessExit(waitPID, 30*time.Second)
@@ -445,12 +494,17 @@ func uninstallService(waitPID int) error {
 	defer manager.Disconnect()
 
 	if service, err := manager.OpenService(serviceName); err == nil {
-		stopService(service)
+		if err := stopService(service); err != nil {
+			service.Close()
+			return err
+		}
 		if err := service.Delete(); err != nil {
 			service.Close()
 			return fmt.Errorf("não consegui remover o serviço: %v", err)
 		}
 		service.Close()
+	} else if !errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+		return err
 	}
 
 	// O serviço já fechou o adaptador. Sem nenhum outro em uso, o driver sai junto.
@@ -459,9 +513,11 @@ func uninstallService(waitPID int) error {
 		driver.Uninstall()
 	}()
 
-	os.Remove(startMenuShortcut())
+	if link := startMenuShortcut(); link != "" && checkFolderParent(link) == nil && checkProtectedEntry(link, false, true) == nil {
+		os.Remove(link)
+	}
 	if err := os.RemoveAll(serviceDataDir()); err != nil {
-		log.Printf("dados do serviço: %v", err)
+		return fmt.Errorf("não consegui apagar os dados do serviço: %w", err)
 	}
 	// O que ainda estiver em uso sai na próxima reinicialização. O Windows só apaga uma
 	// pasta vazia, então os arquivos vão para a fila antes dela.
@@ -478,9 +534,6 @@ func uninstallService(waitPID int) error {
 		}
 	}
 
-	if self, err := os.Executable(); err == nil {
-		deleteOnReboot(self)
-	}
 	return nil
 }
 
@@ -492,4 +545,3 @@ func waitProcessExit(pid int, timeout time.Duration) {
 	defer windows.CloseHandle(handle)
 	windows.WaitForSingleObject(handle, uint32(timeout.Milliseconds()))
 }
-

@@ -14,8 +14,8 @@ import (
 var version = "dev"
 
 const (
-	releasesAPI   = "https://api.github.com/repos/thomassolcia/DiscordGoLiveBypass/releases/latest"
-	releasesPage  = "https://github.com/thomassolcia/DiscordGoLiveBypass/releases/latest"
+	releasesAPI   = "https://api.github.com/repos/FernandoDevCode/DiscordGoLiveBypass/releases/latest"
+	releasesPage  = "https://github.com/FernandoDevCode/DiscordGoLiveBypass/releases/latest"
 	updateTimeout = 4 * time.Second
 	maxUpdateBody = 64 * 1024
 )
