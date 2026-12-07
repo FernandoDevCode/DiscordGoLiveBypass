@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -140,10 +141,18 @@ func TestCleanupInstalledService(t *testing.T) {
 	}
 }
 
+var (
+	ipcTestExpect = flag.String("dglb-ipc-expect", "", "conta a testar na VM descartável")
+	ipcTestSID = flag.String("dglb-ipc-sid", "", "SID esperado na VM descartável")
+)
+
 func TestUnprivilegedInstalledIPC(t *testing.T) {
-	expect := os.Getenv("DGLB_IPC_EXPECT")
+	expect := *ipcTestExpect
 	if expect == "" { t.Skip("teste de integração de usuário comum") }
 	if isElevated() { t.Fatal("teste precisa rodar sem elevação") }
+	if *ipcTestSID == "" || currentUserSID() != *ipcTestSID {
+		t.Fatal("teste não rodou com a identidade Windows esperada")
+	}
 	resp, err := callService(ipcRequest{Cmd: cmdStatus}, 5*time.Second)
 	switch expect {
 	case "owner":
