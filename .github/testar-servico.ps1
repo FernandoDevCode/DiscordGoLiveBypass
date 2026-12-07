@@ -28,9 +28,17 @@ function New-TestAccount([string]$Name) {
 
 function Invoke-UserTest([pscredential]$Credential, [string]$Expected) {
     $script = Join-Path $work 'test-user.ps1'
+    $oldOutput = Join-Path $work "results\$Expected.txt"
+    if (Test-Path -LiteralPath $oldOutput) { Remove-Item -LiteralPath $oldOutput -Force }
     $p = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Credential $Credential -LoadUserProfile -WorkingDirectory $work -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $script + '"'), $Expected) -PassThru
     if (-not $p.WaitForExit(45000)) { $p.Kill(); throw "Teste $Expected excedeu o prazo." }
+    $output = Join-Path $work "results\$Expected.txt"
+    if (Test-Path -LiteralPath $output) { Get-Content -LiteralPath $output }
+    else { throw "Teste IPC $Expected não produziu evidência; código $($p.ExitCode)." }
     if ($p.ExitCode -ne 0) { throw "Teste IPC $Expected falhou: $($p.ExitCode)" }
+    if (-not (Select-String -LiteralPath $output -Pattern '^--- PASS: TestUnprivilegedInstalledIPC' -Quiet)) {
+        throw "Teste IPC $Expected não executou o teste esperado."
+    }
 }
 
 try {
@@ -43,7 +51,9 @@ try {
     @'
 param([string]$Expected)
 $env:DGLB_IPC_EXPECT = $Expected
-& (Join-Path $PSScriptRoot 'dglb.test.exe') -test.run '^TestUnprivilegedInstalledIPC$' -test.v
+$exe = Join-Path $PSScriptRoot 'dglb.test.exe'
+$output = Join-Path $PSScriptRoot "results\$Expected.txt"
+& $exe '-test.run=^TestUnprivilegedInstalledIPC$' '-test.v' *>&1 | Out-File -LiteralPath $output -Encoding UTF8
 exit $LASTEXITCODE
 '@ | Set-Content -LiteralPath (Join-Path $work 'test-user.ps1') -Encoding UTF8
     icacls $work /grant '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
