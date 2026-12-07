@@ -30,7 +30,7 @@ var frontendFiles embed.FS
 
 const (
 	protonDownloads = "https://account.protonvpn.com/downloads"
-	helpURL         = "https://github.com/thomassolcia/DiscordGoLiveBypass#faq"
+	helpURL         = "https://github.com/FernandoDevCode/DiscordGoLiveBypass#faq"
 
 	themeSystem = "sistema"
 	themeLight  = "claro"
@@ -647,7 +647,17 @@ func (a *App) AbrirRelease() { runtime.BrowserOpenURL(a.ctx, releasesPage) }
 // temporário do usuário: elas podem ser trocadas entre a gravação e o UAC.
 // Arquivos ainda em uso serão removidos no próximo reinício pelo desinstalador.
 func (a *App) Desinstalar() error {
-	err := startElevated(installedExe(), []string{"-uninstall", "-wait-pid", fmt.Sprint(os.Getpid())})
+	exe := installedExe()
+	if exe == "" {
+		return errors.New("não consegui localizar o programa instalado")
+	}
+	if err := prepareProtectedDir(programDir(), true, false); err != nil {
+		return err
+	}
+	if err := checkProtectedEntry(exe, false, true); err != nil {
+		return err
+	}
+	err := startElevated(exe, []string{"-uninstall", "-wait-pid", fmt.Sprint(os.Getpid())})
 	if errors.Is(err, errElevationDenied) {
 		return errors.New("sem a permissão de administrador o Windows não deixa remover o serviço")
 	}

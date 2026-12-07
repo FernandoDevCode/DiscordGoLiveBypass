@@ -46,6 +46,22 @@ func isElevated() bool {
 	return windows.GetCurrentProcessToken().IsElevated()
 }
 
+// Falha fechada se não for possível consultar o token. Usuário administrador com
+// token filtrado (UAC) pode abrir a interface; um token elevado nunca abre WebView2.
+func interactiveUnprivileged() bool {
+	token := windows.GetCurrentProcessToken()
+	user, err := token.GetTokenUser()
+	if err != nil || user.User.Sid.IsWellKnown(windows.WinLocalSystemSid) {
+		return false
+	}
+	var elevation uint32
+	var size uint32
+	if err := windows.GetTokenInformation(token, windows.TokenElevation, (*byte)(unsafe.Pointer(&elevation)), 4, &size); err != nil {
+		return false
+	}
+	return elevation == 0
+}
+
 // runElevated roda o executável com administrador, sem janela, e espera ele terminar. É o
 // único momento em que o Windows pergunta: na instalação, na atualização e na remoção.
 func runElevated(exe string, args []string) (uint32, error) {
