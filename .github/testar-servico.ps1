@@ -27,14 +27,19 @@ function New-TestAccount([string]$Name) {
 }
 
 function Invoke-UserTest([pscredential]$Credential, [string]$Expected) {
-    $script = Join-Path $work 'test-user.ps1'
-    $oldOutput = Join-Path $work "results\$Expected.txt"
-    if (Test-Path -LiteralPath $oldOutput) { Remove-Item -LiteralPath $oldOutput -Force }
-    $p = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Credential $Credential -LoadUserProfile -WorkingDirectory $work -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $script + '"'), $Expected) -PassThru
+    $userName = $Credential.UserName.Split('\')[-1]
+    $expectedSid = (Get-LocalUser -Name $userName).SID.Value
+    $testExe = Join-Path $work 'dglb.test.exe'
+    $output = Join-Path $work "$Expected.stdout.txt"
+    $errors = Join-Path $work "$Expected.stderr.txt"
+    foreach ($oldOutput in @($output, $errors)) {
+        if (Test-Path -LiteralPath $oldOutput) { Remove-Item -LiteralPath $oldOutput -Force }
+    }
+    $p = Start-Process -FilePath $testExe -Credential $Credential -LoadUserProfile -WorkingDirectory $work -ArgumentList @('-test.run=^TestUnprivilegedInstalledIPC$', '-test.v', "-dglb-ipc-expect=$Expected", "-dglb-ipc-sid=$expectedSid") -RedirectStandardOutput $output -RedirectStandardError $errors -PassThru
     if (-not $p.WaitForExit(45000)) { $p.Kill(); throw "Teste $Expected excedeu o prazo." }
-    $output = Join-Path $work "results\$Expected.txt"
+    $p.WaitForExit()
     if (Test-Path -LiteralPath $output) { Get-Content -LiteralPath $output }
-    else { throw "Teste IPC $Expected não produziu evidência; código $($p.ExitCode)." }
+    if (Test-Path -LiteralPath $errors) { Get-Content -LiteralPath $errors }
     if ($p.ExitCode -ne 0) { throw "Teste IPC $Expected falhou: $($p.ExitCode)" }
     if (-not (Select-String -LiteralPath $output -Pattern '^--- PASS: TestUnprivilegedInstalledIPC' -Quiet)) {
         throw "Teste IPC $Expected não executou o teste esperado."
@@ -48,14 +53,6 @@ try {
     $sid = (Get-LocalUser -Name $ownerName).SID.Value
     go test -c -o (Join-Path $work 'dglb.test.exe') .
     if ($LASTEXITCODE -ne 0) { throw 'Compilação dos testes de conta comum falhou.' }
-    @'
-param([string]$Expected)
-$env:DGLB_IPC_EXPECT = $Expected
-$exe = Join-Path $PSScriptRoot 'dglb.test.exe'
-$output = Join-Path $PSScriptRoot "results\$Expected.txt"
-& $exe '-test.run=^TestUnprivilegedInstalledIPC$' '-test.v' *>&1 | Out-File -LiteralPath $output -Encoding UTF8
-exit $LASTEXITCODE
-'@ | Set-Content -LiteralPath (Join-Path $work 'test-user.ps1') -Encoding UTF8
     icacls $work /grant '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Permissões dos testes de conta comum falharam.' }
 
