@@ -36,6 +36,7 @@ type ServiceStatus struct {
 	Server    string `json:"server,omitempty"`
 	Endpoint  string `json:"endpoint,omitempty"`
 	Mode      string `json:"mode,omitempty"`
+	LogsAvailable bool `json:"logs_available"`
 	Routes    int    `json:"routes"`
 	Streams   int    `json:"streams"`
 	Handshake int64  `json:"handshake_s"`

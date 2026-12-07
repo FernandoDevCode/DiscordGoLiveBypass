@@ -45,13 +45,8 @@ func newLogTail(path string) *logTail {
 }
 
 func openShared(path string, access uint32) (windows.Handle, error) {
-	name, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return windows.InvalidHandle, err
-	}
-	return windows.CreateFile(name, access,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
-		nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	return openLocalFile(path, access,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE)
 }
 
 func handleIdentity(handle windows.Handle) (fileIdentity, error) {
@@ -108,11 +103,20 @@ func (t *logTail) open(now time.Time) bool {
 	return true
 }
 
+// Orçamento por poll mesmo quando outro processo escreve sem parar.
+const maxLogPollBytes = 64 * 1024
+
 func (t *logTail) drain(line func(string)) {
-	for {
+	for total := 0; total < maxLogPollBytes; {
 		n, err := t.file.Read(t.chunk)
+		total += n
 		if n > 0 {
 			t.buf.feed(t.chunk[:n], line)
+		}
+		if err != nil && !errors.Is(err, io.EOF) {
+			t.lastOffset, _ = t.file.Seek(0, io.SeekCurrent)
+			t.close()
+			return
 		}
 		if err != nil || n == 0 {
 			return
@@ -125,7 +129,7 @@ func (t *logTail) poll(now time.Time, line func(string)) {
 		return
 	}
 	t.drain(line)
-	if now.Before(t.nextCheck) {
+	if t.file == nil || now.Before(t.nextCheck) {
 		return
 	}
 	t.nextCheck = now.Add(logRotateCheck)
@@ -150,6 +154,8 @@ func (t *logTail) poll(now time.Time, line func(string)) {
 		t.drain(line)
 	}
 }
+
+func (t *logTail) readable() bool { return t.file != nil }
 
 func (t *logTail) close() {
 	if t.file != nil {

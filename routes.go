@@ -100,6 +100,25 @@ func routable(addr netip.Addr) bool {
 		!addr.IsLinkLocalUnicast() && !addr.IsMulticast()
 }
 
+// Os logs não são uma fonte autenticada: somente os blocos de mídia conhecidos
+// podem originar rotas dinâmicas, inclusive no limite do motor privilegiado.
+func approvedMediaAddr(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	return addr.Zone() == "" && routable(addr) && covered(mediaPrefixes, addr)
+}
+
+func approvedMediaRoute(prefix netip.Prefix) bool {
+	if !prefix.IsValid() || prefix != prefix.Masked() {
+		return false
+	}
+	for _, allowed := range mediaPrefixes {
+		if prefix.Bits() >= allowed.Bits() && allowed.Contains(prefix.Addr()) {
+			return true
+		}
+	}
+	return false
+}
+
 func hostRoute(addr netip.Addr) netip.Prefix {
 	addr = addr.Unmap()
 	return netip.PrefixFrom(addr, addr.BitLen())
@@ -254,6 +273,8 @@ func ResolveDiscordHosts(timeout time.Duration) resolvedHosts {
 	found := resolvedHosts{}
 	for _, host := range discordHosts {
 		if addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host); err == nil {
+			// Respostas de DNS não podem criar um número arbitrário de rotas.
+			if len(addrs) > 16 { addrs = addrs[:16] }
 			found[host] = addrs
 		}
 	}

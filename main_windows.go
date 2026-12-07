@@ -22,6 +22,7 @@ func main() {
 	install := flags.Bool("install", false, "")
 	uninstall := flags.Bool("uninstall", false, "")
 	owner := flags.String("owner", "", "")
+	sourceSHA := flags.String("source-sha256", "", "")
 	result := flags.String("result", "", "")
 	waitPID := flags.Int("wait-pid", 0, "")
 	captcha := flags.String("captcha", "", "")
@@ -46,7 +47,7 @@ func main() {
 			os.Exit(1)
 		}
 	case *install:
-		if err := installService(*owner); err != nil {
+		if err := installService(*owner, *sourceSHA); err != nil {
 			messageBox("DiscordGoLiveBypass", "Falha ao instalar o serviço: "+err.Error(), windows.MB_ICONERROR)
 			os.Exit(1)
 		}

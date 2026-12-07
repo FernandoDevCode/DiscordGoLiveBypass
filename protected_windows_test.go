@@ -102,9 +102,15 @@ func TestInstalledServiceIPC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !resp.OK || resp.Status.Version != os.Getenv("DGLB_TEST_VERSION") || resp.Status.Enabled || resp.Status.HasConf {
+	if !resp.OK || resp.Status.Version != os.Getenv("DGLB_TEST_VERSION") || resp.Status.Enabled || resp.Status.HasConf != (os.Getenv("DGLB_TEST_EXPECT_CONF") == "1") {
 		t.Fatalf("estado inicial inesperado: %+v", resp)
 	}
+	if os.Getenv("DGLB_TEST_EXPECT_CONF") == "1" {
+		if resp.Status.Mode != modeFull || resp.Status.Endpoint != "203.0.113.10:51820" {
+			t.Fatalf("configuração não preservada na atualização: %+v", resp.Status)
+		}
+	}
+
 	for _, mode := range []string{modeFull, modeStream} {
 		resp, err := callService(ipcRequest{Cmd: cmdSetMode, Mode: mode}, 5*time.Second)
 		if err != nil || resp.Status.Mode != mode {
@@ -131,5 +137,26 @@ func TestCleanupInstalledService(t *testing.T) {
 	}
 	if _, err := os.Stat(programDir()); !os.IsNotExist(err) {
 		t.Fatalf("programa não removido: %v", err)
+	}
+}
+
+func TestUnprivilegedInstalledIPC(t *testing.T) {
+	expect := os.Getenv("DGLB_IPC_EXPECT")
+	if expect == "" { t.Skip("teste de integração de usuário comum") }
+	if isElevated() { t.Fatal("teste precisa rodar sem elevação") }
+	resp, err := callService(ipcRequest{Cmd: cmdStatus}, 5*time.Second)
+	switch expect {
+	case "owner":
+		if err != nil || !resp.OK { t.Fatalf("dono não conseguiu acesso: %v", err) }
+		resp, err = callService(ipcRequest{Cmd: cmdSetConf, Conf: sampleConf}, 10*time.Second)
+		if err != nil || !resp.Status.HasConf || resp.Status.Enabled { t.Fatalf("dono não guardou configuração sem ativar: %v", err) }
+		resp, err = callService(ipcRequest{Cmd: cmdSetMode, Mode: modeFull}, 10*time.Second)
+		if err != nil || resp.Status.Mode != modeFull { t.Fatalf("modo não guardado: %v", err) }
+	case "stranger":
+		if !errors.Is(err, errServiceDenied) { t.Fatalf("conta estranha não foi recusada: %v", err) }
+		_, err = callService(ipcRequest{Cmd: cmdDisable}, 5*time.Second)
+		if !errors.Is(err, errServiceDenied) { t.Fatalf("conta estranha conseguiu enviar comando: %v", err) }
+	default:
+		t.Fatal("expectativa de teste não reconhecida")
 	}
 }

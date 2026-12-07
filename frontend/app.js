@@ -378,16 +378,18 @@ function cartaoEstado(st) {
         detalhe = 'O servidor escolhido não tirou você do Brasil. Troque o arquivo da VPN por outro servidor.';
         classe = 'alerta';
       } else {
-        titulo = 'Go Live liberado';
+        titulo = 'Túnel conectado';
         detalhe = reiniciar
           ? `<span class="atencao-texto">O ${esc(nomeAberto)} já estava aberto. Reinicie para ele entrar no túnel.</span>`
           : s.modoTrocado
             ? '<span class="atencao-texto">Modo trocado. Saia e entre de novo na chamada.</span>'
             : st.mode === 'completo'
               ? 'O Discord inteiro está passando pelo túnel.'
-              : st.streams > 0
-                ? 'A transmissão está passando pelo túnel.'
-                : 'Só o Go Live passa pelo túnel.';
+              : st.logs_available === false
+                ? 'Sem log do Discord legível. Não é possível detectar as transmissões.'
+                : st.streams > 0
+                  ? 'Transmissão detectada; rotas de mídia aplicadas.'
+                  : 'Modo Só Go Live; aguardando uma transmissão.';
         classe = 'ok';
         simbolo = icone('check');
       }
@@ -499,8 +501,8 @@ function painel() {
         <h2>Detalhes técnicos</h2>
         <div class="par"><span>Último handshake</span><b>${esc(handshake)}</b></div>
         <div class="par"><span>Recebido / enviado</span><b>${bytes(st.rx)} / ${bytes(st.tx)}</b></div>
-        <div class="par"><span>Rotas do Discord no túnel</span><b>${st.routes}</b></div>
-        ${st.mode === 'transmissao' ? `<div class="par" data-chave="transmissoes"><span>Transmissões no túnel</span><b>${st.streams || 0}</b></div>` : ''}
+        <div class="par"><span>Rotas aplicadas pelo serviço</span><b>${st.routes}</b></div>
+        ${st.mode === 'transmissao' ? `<div class="par" data-chave="transmissoes"><span>Transmissões detectadas</span><b>${st.streams || 0}</b></div>` : ''}
         <div class="par"><span>Versão do serviço</span><b>${esc(st.version)}</b></div>
       </section>
     </div>`;

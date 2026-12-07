@@ -22,30 +22,36 @@ const maxLogLine = 64 * 1024
 type lineSource interface {
 	poll(now time.Time, line func(string))
 	close()
+	readable() bool
 }
 
 // lineBuffer junta os pedaços lidos do arquivo em linhas inteiras.
 type lineBuffer struct {
 	partial []byte
+	discard bool
 }
 
 func (b *lineBuffer) feed(chunk []byte, line func(string)) {
-	data := append(b.partial, chunk...)
-	for {
-		i := bytes.IndexByte(data, '\n')
+	for len(chunk) > 0 {
+		i := bytes.IndexByte(chunk, '\n')
 		if i < 0 {
-			break
+			if !b.discard && len(b.partial)+len(chunk) <= maxLogLine {
+				b.partial = append(b.partial, chunk...)
+			} else {
+				b.partial, b.discard = nil, true
+			}
+			return
 		}
-		line(strings.TrimRight(string(data[:i]), "\r"))
-		data = data[i+1:]
+		if !b.discard && len(b.partial)+i <= maxLogLine {
+			b.partial = append(b.partial, chunk[:i]...)
+			line(strings.TrimRight(string(b.partial), "\r"))
+		}
+		b.partial, b.discard = nil, false
+		chunk = chunk[i+1:]
 	}
-	if len(data) > maxLogLine {
-		data = nil
-	}
-	b.partial = append([]byte(nil), data...)
 }
 
-func (b *lineBuffer) reset() { b.partial = nil }
+func (b *lineBuffer) reset() { b.partial, b.discard = nil, false }
 
 // mediaWatch acompanha os logs do Discord e diz o que precisa estar no túnel. Vive enquanto
 // o túnel estiver ligado, e não por sessão: o túnel reconectando não esquece a transmissão
@@ -55,6 +61,7 @@ type mediaWatch struct {
 	split   *splitter
 	sources []lineSource
 	changed chan struct{}
+	ready bool
 }
 
 func newMediaWatch(sources []lineSource) *mediaWatch {
@@ -62,7 +69,11 @@ func newMediaWatch(sources []lineSource) *mediaWatch {
 }
 
 // Sem log nenhum para ler, não há como saber quando uma transmissão abre.
-func (w *mediaWatch) available() bool { return len(w.sources) > 0 }
+func (w *mediaWatch) available() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.ready
+}
 
 func (w *mediaWatch) state() (routes []netip.Prefix, streams int) {
 	w.mu.Lock()
@@ -90,17 +101,20 @@ func (w *mediaWatch) run(ctx context.Context) {
 
 func (w *mediaWatch) step(now time.Time) {
 	changed := false
+	ready := false
 	for _, source := range w.sources {
 		source.poll(now, func(line string) {
 			if ev, ok := parseRTCLine(line); ok && w.handle(ev, now) {
 				changed = true
 			}
 		})
+		ready = ready || source.readable()
 	}
 	w.mu.Lock()
+	if w.ready != ready { changed = true; w.ready = ready }
 	if w.split.expire(now) {
 		changed = true
-		log.Printf("a transmissão anunciada não abriu em %s, faixas de mídia fora do túnel", streamPendingTimeout)
+		log.Printf("estado de mídia expirado")
 	}
 	w.mu.Unlock()
 	if changed {

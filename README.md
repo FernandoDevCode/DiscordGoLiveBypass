@@ -364,3 +364,12 @@ A ideia de passar o Discord inteiro por um túnel WireGuard, em vez de só o gat
 O caminho do login no Proton, com os endereços da API, os códigos de erro e o formato do certificado, segue o **[protonvpn-wg-confgen](https://github.com/hatemosphere/protonvpn-wg-confgen)**, também GPL-3.0.
 
 O túnel usa o driver WireGuardNT e as bibliotecas `wireguard-windows` e `wireguard-go`, da WireGuard LLC, a janela usa o Wails e o login usa o `go-srp` do Proton, cada um sob a sua licença. A do driver vai junto no `.zip`, em `LICENCA-WireGuardNT.txt`. WireGuard é marca registrada de Jason A. Donenfeld, e este projeto não tem relação com ele.
+
+### Limites de segurança do túnel (v2.2.3)
+
+- O modo Só Go Live aceita eventos de mídia apenas nas faixas conhecidas do Discord. Logs ausentes ou inválidos são sinalizados; o programa não muda automaticamente para o modo completo.
+- O serviço limita leitura de logs, conexões IPC, registros de mídia (32 de voz e 32 de transmissão) e espaço dos próprios logs. Registros sem novos eventos expiram após 12 horas. Transmissões mais longas podem exigir reconexão.
+- Arquivos WireGuard precisam usar endereços de interface privados/CGNAT; o adaptador usa endereços de host (/32 ou /128), sem criar rotas para sub-redes fornecidas pelo arquivo. Algumas configurações anteriormente aceitas deixarão de ser compatíveis. O arquivo Proton padrão continua compatível.
+- O instalador mantém o executável de origem aberto contra escrita/renomeação durante a elevação e confere seu SHA-256 antes de copiá-lo. Isso reduz a corrida na instalação normal, mas não substitui assinatura digital Authenticode ou verificação independente da procedência antes de executar.
+- As rotas são por destino IP, não por processo. As respostas DNS para os domínios conhecidos do Discord ainda são usadas para as rotas estáticas. A queda da VPN devolve o tráfego à conexão normal; o programa não é um VPN de privacidade com kill switch.
+- A API não segue redirecionamentos durante operações Proton. Em caso de falha de rede no logout, a revogação remota pode não ser confirmada. Para evitar entregar credenciais a qualquer cliente independente, prefira importar um arquivo gerado no site oficial do Proton.

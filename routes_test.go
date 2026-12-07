@@ -291,3 +291,16 @@ func TestDiffRoutesSoMexeNoQueMudou(t *testing.T) {
 		t.Errorf("desligando: por = %v, tirar = %v", por, tirar)
 	}
 }
+
+func TestApprovedMediaRoute(t *testing.T) {
+	for _, raw := range []string{"0.0.0.0/0", "::/0", "104.29.128.0/17", "1.1.1.1/32", "162.159.128.0/20"} {
+		if approvedMediaRoute(netip.MustParsePrefix(raw)) {
+			t.Fatal("rota fora da mídia aceita: ", raw)
+		}
+	}
+	for _, raw := range []string{"104.29.128.0/18", "104.29.152.78/32", "2a0e:5940::/29", "2a0e:5940:1::1/128"} {
+		if !approvedMediaRoute(netip.MustParsePrefix(raw)) {
+			t.Fatal("rota legítima recusada: ", raw)
+		}
+	}
+}

@@ -88,3 +88,16 @@ func TestArquivoDoProtonPassaNaValidacao(t *testing.T) {
 		t.Errorf("summarize = %+v", summary)
 	}
 }
+
+func TestConfRejeitaEnderecosDeInterfaceInseguros(t *testing.T) {
+	for _, addr := range []string{"10.2.0.2/0", "1.1.1.1/32", "127.0.0.1/32", "169.254.1.1/32", "224.0.0.1/32", "10.2.0.2/32, 10.2.0.2/24"} {
+		if _, err := parseConf(strings.Replace(sampleConf, "10.2.0.2/32", addr, 1), "teste"); err == nil {
+			t.Errorf("Address inseguro aceito: %s", addr)
+		}
+	}
+	for _, addr := range []string{"10.2.0.2/24", "100.64.1.2/32", "10.2.0.2/32, fd00::2/64"} {
+		if _, err := parseConf(strings.Replace(sampleConf, "10.2.0.2/32", addr, 1), "teste"); err != nil {
+			t.Errorf("Address compatível rejeitado: %s: %v", addr, err)
+		}
+	}
+}

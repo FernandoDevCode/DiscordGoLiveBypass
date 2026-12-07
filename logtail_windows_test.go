@@ -122,3 +122,18 @@ func TestDiscordLogPathsNaPastaDoUsuario(t *testing.T) {
 		t.Error("servico sem dono devolveu caminhos")
 	}
 }
+
+func TestLogTailRecusaHardlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target")
+	link := filepath.Join(dir, "renderer_js.log")
+	escrever(t, target, "privado\n")
+	if err := os.Link(target, link); err != nil {
+		t.Fatal(err)
+	}
+	tail := newLogTail(link)
+	defer tail.close()
+	if tail.open(time.Now()) {
+		t.Fatal("log com hardlink foi aberto")
+	}
+}
