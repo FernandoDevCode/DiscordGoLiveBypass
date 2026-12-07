@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/netip"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -209,5 +210,36 @@ func TestSplitterIgnoraEnderecoLocal(t *testing.T) {
 	s.handle(rtcEvent{Kind: rtcConnected, Stream: true, ID: "1", Addr: netip.MustParseAddr("127.0.0.1")}, time.Now())
 	if rotas := s.routes(); len(rotas) != 0 {
 		t.Errorf("rotas = %v, queria nenhuma", rotas)
+	}
+}
+
+func TestSplitterRecusaIPForaDaMidia(t *testing.T) {
+	s := newSplitter()
+	now := time.Now()
+	for _, raw := range []string{"203.0.113.9", "1.1.1.1", "162.159.135.1", "2001:db8::1", "::ffff:203.0.113.9"} {
+		addr := netip.MustParseAddr(raw)
+		for _, kind := range []rtcKind{rtcCreating, rtcConnected} {
+			s.handle(rtcEvent{Kind: kind, Stream: true, ID: "1", Addr: addr}, now)
+		}
+	}
+	if len(s.routes()) != 0 {
+		t.Fatal("log não confiável gerou rota fora da mídia", s.routes())
+	}
+}
+
+func TestSplitterLimiteEExpiracao(t *testing.T) {
+	s := newSplitter()
+	now := time.Now()
+	for i := 0; i < 100; i++ {
+		id := strconv.Itoa(i)
+		s.handle(rtcEvent{Kind: rtcConnected, Stream: true, ID: id, Addr: servidorStream}, now)
+		s.handle(rtcEvent{Kind: rtcConnected, ID: id, Addr: servidorVoz}, now)
+	}
+	if len(s.streams) != maxMediaEntries || len(s.voice) != maxMediaEntries {
+		t.Fatal("limite de conexões não aplicado")
+	}
+	s.expire(now.Add(mediaEntryTTL + time.Second))
+	if len(s.streams) != 0 || len(s.voice) != 0 || len(s.routes()) != 0 {
+		t.Fatal("conexões antigas não expiraram")
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"sort"
@@ -76,7 +77,14 @@ type protonClient struct {
 }
 
 func newProtonClient() *protonClient {
-	return &protonClient{http: &http.Client{Timeout: 20 * time.Second}, base: protonAPI}
+	return &protonClient{http: &http.Client{
+		Timeout: 20 * time.Second,
+		// Nenhum endpoint de autenticação precisa seguir um redirecionamento.
+		// Não reenviar corpo, prova SRP, token CAPTCHA ou cabeçalhos a outra URL.
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return errors.New("redirecionamento inesperado na API do Proton")
+		},
+	}, base: protonAPI}
 }
 
 type protonResponse struct {
@@ -282,7 +290,13 @@ func (c *protonClient) logout(ctx context.Context) {
 	if c.access == "" {
 		return
 	}
-	c.call(ctx, http.MethodDelete, "/auth", nil, nil, nil)
+	// Mesmo se a geração tiver sido cancelada/expirado, tentar revogar a sessão
+	// com prazo próprio, sem registrar tokens nem mensagens vindas do servidor.
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := c.call(cleanup, http.MethodDelete, "/auth", nil, nil, nil); err != nil {
+		log.Print("não foi possível confirmar a revogação da sessão do Proton")
+	}
 	c.uid, c.access = "", ""
 }
 

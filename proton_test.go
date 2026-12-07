@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -200,4 +201,44 @@ func TestProtonAuthInfoAoVivo(t *testing.T) {
 	if _, err := auth.GenerateProofs(2048); err != nil {
 		t.Fatalf("GenerateProofs: %v", err)
 	}
+}
+
+func TestProtonNaoSegueRedirecionamento(t *testing.T) {
+	var reached atomic.Bool
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached.Store(true)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
+	defer server.Close()
+	client := newProtonClient()
+	client.base = server.URL
+	client.uid, client.access = "uid-de-teste", "token-de-teste"
+	if err := client.call(context.Background(), http.MethodPost, "/auth/2fa", map[string]string{"TwoFactorCode":"123456"}, nil, nil); err == nil {
+		t.Fatal("redirecionamento aceito")
+	}
+	if reached.Load() {
+		t.Fatal("pedido de autenticação chegou ao destino redirecionado")
+	}
+}
+
+func TestProtonLogoutComContextoCancelado(t *testing.T) {
+	var revoked atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete && r.URL.Path == "/auth" {
+			revoked.Store(true)
+		}
+		w.Write([]byte(`{"Code":1000}`))
+	}))
+	defer server.Close()
+	client := newProtonClient()
+	client.base = server.URL
+	client.access = "token-de-teste"
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	client.logout(ctx)
+	if !revoked.Load() || client.access != "" { t.Fatal("limpeza não ocorreu") }
 }

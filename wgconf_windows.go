@@ -40,7 +40,16 @@ func parseConf(text, name string) (*conf.Config, error) {
 	if len(cfg.Peers) == 0 {
 		return nil, fmt.Errorf("o arquivo %s não tem nenhum servidor, falta a seção [Peer]", name)
 	}
+	if len(cfg.Peers) > 8 || len(cfg.Interface.Addresses) > 8 {
+		return nil, errors.New("configuração VPN excede o limite de endereços ou servidores")
+	}
+	if cfg.Interface.MTU != 0 && (cfg.Interface.MTU < 576 || cfg.Interface.MTU > 9000) {
+		return nil, errors.New("MTU da VPN fora dos limites permitidos")
+	}
 	for i := range cfg.Peers {
+		if len(cfg.Peers[i].AllowedIPs) == 0 || len(cfg.Peers[i].AllowedIPs) > 128 {
+			return nil, errors.New("quantidade inválida de AllowedIPs no servidor VPN")
+		}
 		if cfg.Peers[i].Endpoint.IsEmpty() {
 			return nil, fmt.Errorf("o arquivo %s não diz o endereço do servidor, falta o Endpoint no [Peer]", name)
 		}
@@ -48,8 +57,20 @@ func parseConf(text, name string) (*conf.Config, error) {
 
 	// O Discord conversa por IPv4. Um túnel só com IPv6 subiria sem erro e não levaria nada.
 	hasIPv4 := false
+	seen := map[netip.Addr]bool{}
+	cgnat := netip.MustParsePrefix("100.64.0.0/10")
 	for _, address := range cfg.Interface.Addresses {
-		if address.Addr().Is4() {
+		addr := address.Addr()
+		// O aplicativo não é um roteador geral: o endereço da interface deve ser
+		// privado/CGNAT, nunca público, multicast, loopback ou link-local.
+		if !address.IsValid() || addr.Is4In6() || addr.Zone() != "" ||
+			!(addr.IsPrivate() || cgnat.Contains(addr)) || addr.IsLoopback() ||
+			addr.IsLinkLocalUnicast() || addr.IsUnspecified() || seen[addr] ||
+			(addr.Is4() && address.Bits() < 8) || (addr.Is6() && address.Bits() < 64) {
+			return nil, errors.New("Address da VPN inseguro, inválido ou repetido; use endereço privado/CGNAT")
+		}
+		seen[addr] = true
+		if addr.Is4() {
 			hasIPv4 = true
 		}
 	}

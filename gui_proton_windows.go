@@ -73,6 +73,12 @@ func (a *App) ProtonEntrar(in ProtonEntrada) (ProtonResposta, error) {
 	defer cancel()
 
 	client := newProtonClient()
+	keep := false
+	defer func() {
+		if !keep {
+			client.logout(ctx)
+		}
+	}()
 	token := ""
 	for attempt := 0; ; attempt++ {
 		err := client.login(ctx, in.Email, in.Senha, in.Codigo, token)
@@ -94,11 +100,11 @@ func (a *App) ProtonEntrar(in ProtonEntrada) (ProtonResposta, error) {
 
 	servers, err := client.servers(ctx)
 	if err != nil {
-		client.logout(ctx)
 		return ProtonResposta{}, err
 	}
 	a.mu.Lock()
 	a.proton, a.protonServers = client, servers
+	keep = true
 	a.mu.Unlock()
 	return ProtonResposta{Etapa: "paises", Paises: countriesOf(servers)}, nil
 }

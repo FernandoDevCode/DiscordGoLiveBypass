@@ -89,7 +89,14 @@ func parseMediaAddr(raw string) (netip.Addr, bool) {
 
 // Se a transmissão anunciada não chegar a abrir o socket nesse prazo, as faixas de mídia
 // saem do túnel e a voz não fica presa nele.
-const streamPendingTimeout = 10 * time.Second
+const (
+	streamPendingTimeout = 10 * time.Second
+	// Um evento ausente de encerramento não deixa rotas para sempre.
+	// Sessões muito longas precisam de novo evento para renovar o prazo.
+	mediaEntryTTL = 12 * time.Hour
+	maxMediaEntries = 32
+	maxRTCIDLength = 32
+)
 
 // O id de uma linha "Creating connection", que vem sem id, quando nenhuma conexão de
 // transmissão foi anunciada antes, como no serviço que começou a ler o log no meio dela.
@@ -103,26 +110,31 @@ type splitter struct {
 	lastVoice string
 	streams   map[string]netip.Addr // conexão de transmissão -> servidor de mídia
 	voice     map[string]netip.Addr // conexão de voz -> servidor de mídia
+	streamSeen map[string]time.Time
+	voiceSeen map[string]time.Time
 }
 
 func newSplitter() *splitter {
-	return &splitter{streams: map[string]netip.Addr{}, voice: map[string]netip.Addr{}}
+	return &splitter{streams: map[string]netip.Addr{}, voice: map[string]netip.Addr{}, streamSeen: map[string]time.Time{}, voiceSeen: map[string]time.Time{}}
 }
 
 // handle aplica um evento e diz se as rotas que o splitter pede mudaram.
 func (s *splitter) handle(ev rtcEvent, now time.Time) bool {
+	if len(ev.ID) > maxRTCIDLength {
+		return false
+	}
 	before := s.routesKey()
 	switch ev.Kind {
 	case rtcStreamStart:
-		s.pending = now
+		if s.pending.IsZero() { s.pending = now }
 	case rtcConnecting:
 		if ev.Stream {
-			s.pending, s.pendingID = now, ev.ID
+			if s.pending.IsZero() { s.pending = now }; s.pendingID = ev.ID
 		} else {
 			s.lastVoice = ev.ID
 		}
 	case rtcCreating:
-		if !routable(ev.Addr) {
+		if !approvedMediaAddr(ev.Addr) {
 			break
 		}
 		if ev.Stream {
@@ -130,43 +142,72 @@ func (s *splitter) handle(ev rtcEvent, now time.Time) bool {
 			if id == "" {
 				id = unknownStream
 			}
-			s.streams[id] = ev.Addr
+			if !s.put(s.streams, s.streamSeen, id, ev.Addr, now) {
+				break
+			}
 			s.pending, s.pendingID = time.Time{}, ""
 		} else if s.lastVoice != "" {
-			s.voice[s.lastVoice] = ev.Addr
+			s.put(s.voice, s.voiceSeen, s.lastVoice, ev.Addr, now)
 		}
 	case rtcConnected:
-		if !routable(ev.Addr) {
+		if !approvedMediaAddr(ev.Addr) {
 			break
 		}
 		if ev.Stream {
 			if s.streams[unknownStream] == ev.Addr {
 				delete(s.streams, unknownStream)
+				delete(s.streamSeen, unknownStream)
 			}
-			s.streams[ev.ID] = ev.Addr
+			s.put(s.streams, s.streamSeen, ev.ID, ev.Addr, now)
 		} else {
-			s.voice[ev.ID] = ev.Addr
+			s.put(s.voice, s.voiceSeen, ev.ID, ev.Addr, now)
 		}
 	case rtcDestroy:
 		if ev.Stream {
 			delete(s.streams, ev.ID)
+			delete(s.streamSeen, ev.ID)
 			if s.pendingID == ev.ID {
 				s.pending, s.pendingID = time.Time{}, ""
 			}
 		} else {
 			delete(s.voice, ev.ID)
+			delete(s.voiceSeen, ev.ID)
 		}
 	}
 	return s.routesKey() != before
 }
 
-// expire encerra a espera de uma transmissão que não abriu e diz se isso mudou as rotas.
-func (s *splitter) expire(now time.Time) bool {
-	if s.pending.IsZero() || now.Sub(s.pending) < streamPendingTimeout {
+func (s *splitter) put(entries map[string]netip.Addr, seen map[string]time.Time, id string, addr netip.Addr, now time.Time) bool {
+	if _, exists := entries[id]; !exists && len(entries) >= maxMediaEntries {
 		return false
 	}
-	s.pending, s.pendingID = time.Time{}, ""
+	entries[id] = addr.Unmap()
+	seen[id] = now
 	return true
+}
+
+// Expira tanto a espera quanto as entradas antigas sem evento Destroy.
+func (s *splitter) expire(now time.Time) bool {
+	changed := false
+	if !s.pending.IsZero() && now.Sub(s.pending) >= streamPendingTimeout {
+		s.pending, s.pendingID = time.Time{}, ""
+		changed = true
+	}
+	for id, seen := range s.streamSeen {
+		if now.Sub(seen) >= mediaEntryTTL {
+			delete(s.streams, id)
+			delete(s.streamSeen, id)
+			changed = true
+		}
+	}
+	for id, seen := range s.voiceSeen {
+		if now.Sub(seen) >= mediaEntryTTL {
+			delete(s.voice, id)
+			delete(s.voiceSeen, id)
+			changed = true
+		}
+	}
+	return changed
 }
 
 func (s *splitter) waiting() bool { return !s.pending.IsZero() }

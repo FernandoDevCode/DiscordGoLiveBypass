@@ -19,6 +19,8 @@ func (f *fonteFalsa) poll(now time.Time, line func(string)) {
 	f.linhas = nil
 }
 
+func (f *fonteFalsa) readable() bool { return !f.fechada }
+
 func (f *fonteFalsa) close() { f.fechada = true }
 
 func avisou(w *mediaWatch) bool {
@@ -54,8 +56,8 @@ func TestMediaWatchDoLogAteAsRotas(t *testing.T) {
 	agora := time.Now()
 
 	w.step(agora)
-	if avisou(w) {
-		t.Error("so a voz conectando avisou mudanca de rota")
+	if !avisou(w) || !w.available() {
+		t.Error("a primeira leitura deve avisar que o log está disponível")
 	}
 
 	fonte.linhas = []string{linhaInicio, linhaConectando}
@@ -102,4 +104,28 @@ func TestMediaWatchSemLogNaoSabeSeparar(t *testing.T) {
 	if newMediaWatch(nil).available() {
 		t.Error("sem log nenhum, available devia ser falso")
 	}
+}
+
+func TestLineBufferDescartaLinhaLongaInteira(t *testing.T) {
+	var b lineBuffer
+	var lines []string
+	add := func(l string) { lines = append(lines, l) }
+	b.feed([]byte(strings.Repeat("x", maxLogLine+1)), add)
+	b.feed([]byte(linhaCriando+"\nnormal\n"), add)
+	if len(lines) != 1 || lines[0] != "normal" {
+		t.Fatalf("sufixo da linha descartada foi interpretado: %q", lines)
+	}
+}
+
+func TestMediaWatchDisponibilidadeReal(t *testing.T) {
+	f := &fonteFalsa{fechada:true}
+	w := newMediaWatch([]lineSource{f})
+	w.step(time.Now())
+	if w.available() { t.Fatal("fonte não legível considerada disponível") }
+	f.fechada = false
+	w.step(time.Now())
+	if !w.available() || !avisou(w) { t.Fatal("mudança de disponibilidade não informada") }
+	f.fechada = true
+	w.step(time.Now())
+	if w.available() || !avisou(w) { t.Fatal("perda da disponibilidade não informada") }
 }

@@ -29,6 +29,7 @@ type EngineStatus struct {
 	Error     string
 	Endpoint  string
 	Routes    int
+	LogsAvailable bool
 	Streams   int           // transmissões abertas com o servidor no túnel
 	Handshake time.Duration // negativo enquanto nunca houve handshake
 	Rx, Tx    uint64
@@ -139,7 +140,7 @@ func (e *Engine) run(ctx context.Context, text string, watch *mediaWatch) {
 			return
 		}
 		if err != nil {
-			e.update(func(s *EngineStatus) { s.State, s.Error = stateFailed, err.Error() })
+			e.update(func(s *EngineStatus) { s.State, s.Error, s.Routes, s.Streams = stateFailed, err.Error(), 0, 0 })
 		}
 		select {
 		case <-ctx.Done():
@@ -169,13 +170,8 @@ func (e *Engine) session(ctx context.Context, text string, watch *mediaWatch) er
 	if err := checkEndpoints(cfg, routesFor(modeFull, resolved)); err != nil {
 		return err
 	}
-	staticFor := func(mode string) []netip.Prefix {
-		if mode == modeStream && !watch.available() {
-			log.Printf("sem o log do Discord para ler, o modo transmissão fica igual ao completo")
-			mode = modeFull
-		}
-		return routesFor(mode, resolved)
-	}
+	// Não mudar silenciosamente para o modo completo se os logs não existem.
+	staticFor := func(mode string) []netip.Prefix { return routesFor(mode, resolved) }
 	// O servidor de uma transmissão vem do log, e um endereço que por acaso fosse o do
 	// próprio servidor da VPN derrubaria o túnel.
 	endpoints := endpointAddrs(cfg)
@@ -211,6 +207,11 @@ func (e *Engine) session(ctx context.Context, text string, watch *mediaWatch) er
 	network := &tunnelNetwork{luid: adapter.LUID(), cfg: cfg, static: staticFor(mode), applied: map[netip.Prefix]bool{}}
 	var streams int
 	network.dynamic, streams = dynamic()
+	for _, prefix := range network.dynamic {
+		if !approvedMediaRoute(prefix) {
+			return errors.New("rota dinâmica inicial fora das redes de mídia permitidas")
+		}
+	}
 	callback, err := winipcfg.RegisterInterfaceChangeCallback(func(kind winipcfg.MibNotificationType, iface *winipcfg.MibIPInterfaceRow) {
 		if kind != winipcfg.MibAddInstance || iface.InterfaceLUID != network.luid {
 			return
@@ -234,13 +235,13 @@ func (e *Engine) session(ctx context.Context, text string, watch *mediaWatch) er
 	if err := adapter.SetAdapterState(driver.AdapterStateUp); err != nil {
 		return fmt.Errorf("não consegui ligar o adaptador do túnel: %v", err)
 	}
-	if err := network.configure(); err != nil {
+	if err := network.configure(ctx); err != nil {
 		return err
 	}
 
 	endpoint := cfg.Peers[0].Endpoint.String()
-	e.update(func(s *EngineStatus) { s.Endpoint, s.Routes, s.Streams = endpoint, network.count(), streams })
-	log.Printf("adaptador ligado, servidor %s, modo %s, %d rotas esperando o primeiro handshake", endpoint, mode, network.count())
+	e.update(func(s *EngineStatus) { s.Endpoint, s.Routes, s.Streams, s.LogsAvailable = endpoint, network.count(), 0, watch.available() })
+	log.Printf("adaptador ligado, servidor %s, modo %s, %d rotas esperando o primeiro handshake", endpoint, mode, len(network.wanted()))
 
 	started := time.Now()
 	ticker := time.NewTicker(monitorInterval)
@@ -253,18 +254,22 @@ func (e *Engine) session(ctx context.Context, text string, watch *mediaWatch) er
 			if next := e.currentMode(); next != mode {
 				mode = next
 				if err := network.setStatic(staticFor(mode)); err != nil {
-					log.Printf("trocando para o modo %s: %v", mode, err)
+					return fmt.Errorf("trocando para o modo %s: %w", mode, err)
 				}
 				log.Printf("modo %s, %d rotas", mode, network.count())
 				e.update(func(s *EngineStatus) { s.Routes = network.count() })
 			}
 			continue
 		case <-watch.changed:
-			routes, streams := dynamic()
+			routes, detected := dynamic()
+			streams = detected
 			if err := network.setDynamic(routes); err != nil {
-				log.Printf("rotas da transmissão: %v", err)
+				return fmt.Errorf("rotas da transmissão: %w", err)
 			}
-			e.update(func(s *EngineStatus) { s.Routes, s.Streams = network.count(), streams })
+			e.update(func(s *EngineStatus) { s.Routes = network.count()
+				s.LogsAvailable = watch.available()
+				s.Streams = 0
+				if network.isRouted() { s.Streams = streams } })
 			continue
 		case <-ticker.C:
 		}
@@ -288,7 +293,7 @@ func (e *Engine) session(ctx context.Context, text string, watch *mediaWatch) er
 			log.Printf("servidor respondeu, rotas do Discord no túnel")
 		case dropRoutes:
 			if err := network.setRouted(false); err != nil {
-				log.Printf("tirando as rotas: %v", err)
+				return fmt.Errorf("tirando as rotas: %w", err)
 			}
 			log.Printf("servidor sem resposta há %s, Discord saindo direto até ele voltar", age.Round(time.Second))
 		}
@@ -296,6 +301,9 @@ func (e *Engine) session(ctx context.Context, text string, watch *mediaWatch) er
 		state := sessionState(network.isRouted(), age, time.Since(started))
 		e.update(func(s *EngineStatus) {
 			s.State, s.Handshake, s.Rx, s.Tx = state, age, rx, tx
+			s.Routes, s.LogsAvailable = network.count(), watch.available()
+			s.Streams = 0
+			if network.isRouted() { s.Streams = streams }
 			s.Error = ""
 			if state == stateNoServer {
 				s.Error = "o servidor da VPN não está respondendo. O Discord continua funcionando, sem Go Live, e o túnel volta sozinho quando o servidor responder"
@@ -389,7 +397,7 @@ func (n *tunnelNetwork) wanted() map[netip.Prefix]bool {
 func (n *tunnelNetwork) count() int {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return len(n.wanted())
+	return len(n.applied)
 }
 
 // syncLocked põe e tira rota por rota até a tabela bater com o pedido, e não troca a tabela
@@ -454,6 +462,11 @@ func (n *tunnelNetwork) setStatic(routes []netip.Prefix) error {
 func (n *tunnelNetwork) setDynamic(routes []netip.Prefix) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	for _, prefix := range routes {
+		if !approvedMediaRoute(prefix) {
+			return errors.New("rota dinâmica fora das redes de mídia permitidas")
+		}
+	}
 	n.dynamic = routes
 	return n.syncLocked()
 }
@@ -465,7 +478,9 @@ func (n *tunnelNetwork) configureFamily(family winipcfg.AddressFamily) error {
 	var addresses []netip.Prefix
 	for _, address := range n.cfg.Interface.Addresses {
 		if (address.Addr().Is4() && family == windows.AF_INET) || (address.Addr().Is6() && family == windows.AF_INET6) {
-			addresses = append(addresses, address)
+			// A configuração não pode criar rotas on-link para sub-redes.
+			// O WireGuard só precisa do IP local; as rotas do Discord são explícitas.
+			addresses = append(addresses, hostRoute(address.Addr()))
 		}
 	}
 	if len(addresses) > 0 {
@@ -505,7 +520,7 @@ func (n *tunnelNetwork) configureFamily(family winipcfg.AddressFamily) error {
 
 // A interface IPv4 do adaptador aparece um instante depois de ele subir, e até lá o
 // Windows responde "não encontrado". O mesmo prazo de um minuto do cliente oficial.
-func (n *tunnelNetwork) configure() error {
+func (n *tunnelNetwork) configure(ctx context.Context) error {
 	deadline := time.Now().Add(time.Minute)
 	for {
 		err := n.configureFamily(windows.AF_INET)
@@ -515,7 +530,11 @@ func (n *tunnelNetwork) configure() error {
 		if !errors.Is(err, windows.ERROR_NOT_FOUND) || time.Now().After(deadline) {
 			return fmt.Errorf("não consegui configurar o adaptador do túnel: %w", err)
 		}
-		time.Sleep(250 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
 	}
 	if err := n.configureFamily(windows.AF_INET6); err != nil {
 		log.Printf("IPv6 do adaptador ainda não configurado: %v", err)

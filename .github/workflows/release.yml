@@ -1,12 +1,8 @@
 name: release
 
-# Publishes the exact tested commit. The one-time main path also allows v2.2.2
-# to be created by the workflow without an external token capable of pushing tags.
+# Publishes the exact tested tag. workflow_dispatch runs the production build and tests without publishing.
 on:
   push:
-    branches: [main]
-    paths:
-      - '.github/notas-de-versao/v2.2.2.md'
     tags: ["v*"]
   workflow_dispatch:
 
@@ -43,8 +39,6 @@ jobs:
           if ($env:REF_TYPE -eq 'tag') {
             if ($env:REF_NAME -notmatch '^v\d+\.\d+\.\d+$') { throw 'Tag de release inválida.' }
             $versao = $env:REF_NAME
-          } elseif ($env:REF_NAME -eq 'main' -and $env:EVENT_NAME -eq 'push') {
-            $versao = 'v2.2.2'
           }
           "VERSAO=$versao" | Out-File -Encoding ascii -Append $env:GITHUB_ENV
 
@@ -66,11 +60,14 @@ jobs:
         run: go test ./...
 
       - name: Verificar vulnerabilidades conhecidas
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 "-tags=desktop,production,load_wgnt_from_rsrc" ./...
 
       - name: Compilar
         shell: pwsh
         run: ./Compilar.ps1 -Versao $env:VERSAO
+
+      - name: Verificar vulnerabilidades no executável
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 -mode=binary DiscordGoLiveBypass.exe
 
       - name: Testar serviço instalado e atualização
         shell: pwsh

@@ -101,6 +101,7 @@ type tunnelService struct {
 	dir      string
 	engine   *Engine
 	settings serviceSettings
+	closing bool
 }
 
 func (s *tunnelService) readConf() (string, bool) {
@@ -126,6 +127,7 @@ func (s *tunnelService) status() ServiceStatus {
 		Endpoint:  engine.Endpoint,
 		Mode:      effectiveMode(s.settings.Mode),
 		Routes:    engine.Routes,
+		LogsAvailable: engine.LogsAvailable,
 		Streams:   engine.Streams,
 		Handshake: -1,
 		Rx:        engine.Rx,
@@ -153,6 +155,10 @@ func (s *tunnelService) handle(req ipcRequest) ipcResponse {
 
 	fail := func(err error) ipcResponse {
 		return ipcResponse{Error: err.Error(), Status: s.status()}
+	}
+
+	if s.closing {
+		return ipcResponse{Error: "serviço está encerrando"}
 	}
 
 	switch req.Cmd {
@@ -224,7 +230,10 @@ func (s *tunnelService) Execute(args []string, requests <-chan svc.ChangeRequest
 		case svc.Stop, svc.Shutdown:
 			changes <- svc.Status{State: svc.StopPending}
 			listener.Close()
+			s.mu.Lock()
+			s.closing = true
 			s.engine.Stop()
+			s.mu.Unlock()
 			log.Printf("serviço parado")
 			return false, 0
 		}
@@ -253,10 +262,7 @@ func runService() error {
 	}
 
 	logPath := filepath.Join(dir, "tunnel.log")
-	if info, err := os.Stat(logPath); err == nil && info.Size() > maxLogBytes {
-		os.Rename(logPath, logPath+".1")
-	}
-	if file, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+	if file, err := newBoundedLog(logPath, maxLogBytes); err == nil {
 		defer file.Close()
 		log.SetOutput(file)
 	}
@@ -302,13 +308,9 @@ func stopService(service *mgr.Service) error {
 
 // Um executável em uso não pode ser sobrescrito, mas pode ser renomeado. A janela antiga
 // pode estar aberta a partir da pasta instalada justamente durante uma atualização.
-func replaceFile(src, dest string) error {
+func replaceFile(src, dest string, raw []byte) error {
 	if same, _ := sameFile(src, dest); same {
 		return nil
-	}
-	raw, err := os.ReadFile(src)
-	if err != nil {
-		return err
 	}
 	old := dest + ".antigo"
 	os.Remove(old)
@@ -372,13 +374,27 @@ func createShortcut(link, target string) error {
 // installService copia o executável para Arquivos de Programas, registra o serviço e o
 // atalho no menu Iniciar. Serve também de atualização: rodado por uma versão mais nova,
 // troca o executável e reinicia o serviço com a configuração que já estava guardada.
-func installService(ownerSID string) error {
+func installService(ownerSID, expectedSHA string) error {
 	if !isElevated() {
 		return errors.New("a instalação precisa de permissão de administrador")
 	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err
+	}
+
+	// Ler e validar o mesmo handle bloqueado antes de parar ou alterar o serviço.
+	source, err := lockInstallSource(exe)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	raw, digest, err := readInstallSource(source)
+	if err != nil {
+		return err
+	}
+	if expectedSHA == "" || !strings.EqualFold(digest, expectedSHA) {
+		return errors.New("o executável mudou ou a instalação não foi iniciada pela janela normal")
 	}
 
 	manager, err := mgr.Connect()
@@ -409,7 +425,7 @@ func installService(ownerSID string) error {
 	} else if !errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
 		return err
 	}
-	if err := replaceFile(exe, installedExe()); err != nil {
+	if err := replaceFile(exe, installedExe(), raw); err != nil {
 		return fmt.Errorf("não consegui copiar o programa para %s: %v", programDir(), err)
 	}
 

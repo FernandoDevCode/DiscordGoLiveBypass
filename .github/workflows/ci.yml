@@ -94,7 +94,7 @@ jobs:
       # Verifica chamadas a funções com vulnerabilidades publicadas.
       - name: Verificar vulnerabilidades conhecidas
         if: steps.mudou.outputs.codigo == 'true'
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 "-tags=desktop,production,load_wgnt_from_rsrc" ./...
 
       # Pelo mesmo script da release: um driver que não embute ou um hash que mudou aparecem
       # aqui, e não no dia da tag.
@@ -102,6 +102,10 @@ jobs:
         if: steps.mudou.outputs.codigo == 'true'
         shell: pwsh
         run: ./Compilar.ps1
+
+      - name: Verificar vulnerabilidades no executável
+        if: steps.mudou.outputs.codigo == 'true'
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 -mode=binary DiscordGoLiveBypass.exe
 
       - name: Testar serviço instalado e atualização
         if: steps.mudou.outputs.codigo == 'true'

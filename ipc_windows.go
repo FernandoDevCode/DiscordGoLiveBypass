@@ -5,7 +5,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"log"
 	"net"
 	"os"
 	"time"
@@ -37,23 +36,37 @@ func listenIPC(ownerSID string) (net.Listener, error) {
 	return (&namedpipe.ListenConfig{SecurityDescriptor: sd}).Listen(pipePath)
 }
 
+const maxIPCConnections = 8
+
 func serveIPC(listener net.Listener, handle func(ipcRequest) ipcResponse) {
+	slots := make(chan struct{}, maxIPCConnections)
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
 			return
 		}
-		go func() {
+		select {
+		case slots <- struct{}{}:
+		default:
+			conn.Close()
+			continue
+		}
+		go func(conn net.Conn) {
+			defer func() { <-slots }()
 			defer conn.Close()
-			conn.SetDeadline(time.Now().Add(30 * time.Second))
+			if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				return
+			}
 
 			var req ipcRequest
 			if err := readMessage(conn, &req); err != nil {
-				log.Printf("pedido ilegível no canal: %v", err)
+								return
+			}
+			if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
 				return
 			}
 			writeMessage(conn, handle(req))
-		}()
+		}(conn)
 	}
 }
 

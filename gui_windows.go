@@ -202,6 +202,8 @@ func (a *App) startup(ctx context.Context) {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	a.clearProton()
+	a.forgetProtonConf()
 	a.tray.Close()
 }
 
@@ -504,7 +506,16 @@ func (a *App) install() error {
 	}
 	// A etapa elevada nunca deve gravar resultados em um caminho controlado
 	// por argumentos (nem no diretório temporário do usuário).
-	code, err := runElevated(exe, []string{"-install", "-owner", currentUserSID()})
+	source, err := lockInstallSource(exe)
+	if err != nil {
+		return fmt.Errorf("não consegui proteger o executável antes da instalação: %w", err)
+	}
+	defer source.Close()
+	_, digest, err := readInstallSource(source)
+	if err != nil {
+		return err
+	}
+	code, err := runElevated(exe, []string{"-install", "-owner", currentUserSID(), "-source-sha256", digest})
 	if errors.Is(err, errElevationDenied) {
 		return errors.New("sem a permissão de administrador o Windows não deixa instalar o serviço do túnel. Clique de novo e responda Sim no aviso")
 	}
